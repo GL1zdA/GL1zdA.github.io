@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PLL w audio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday learning notes: calm, exact, for coming back to
+   IDEA a journal article from a measurement bench: one reading column, wide figures breaking out
+   PICTURE the PLL loop drawn large at the top, then two working simulators inside their sections
+   COLOUR white ground, ink, ultramarine lead, coral for error, violet for loop bandwidth; night ink-blue
+   TYPE Spectral 500 headings + Inter text
+   LAYOUT reading column 720px, figures and simulators widen to 1000px; phone stacks everything */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#e8e8f1);--mute:light-dark(#5b6170,#9ba1b5);--rule:light-dark(#e2e4ea,#262a3d);--panel:light-dark(#f4f5f8,#14172a);--acc:light-dark(#1d2bd8,#8c96ff);--onacc:light-dark(#ffffff,#0d0e18);--err:light-dark(#d4412a,#ff8a72);--vio:light-dark(#7a3fd1,#bb9bff);--ghost:light-dark(#a3a8b5,#596079)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.62 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Spectral,Georgia,"Times New Roman",serif;font-weight:500;letter-spacing:-.01em;line-height:1.1;text-wrap:balance;margin:0}
+.wrap{max-width:760px;margin:0 auto;padding:0 max(5vw,16px)}
+.wide{max-width:1040px;margin:0 auto;padding:0 max(5vw,16px)}
+a{color:var(--acc)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.hero{padding:clamp(28px,5vw,60px) 0 6px}
+.hero h1{font-size:clamp(36px,6vw,54px);margin-bottom:14px}
+.lead{font-size:clamp(17px,2vw,19px);line-height:1.55;margin:0;max-width:62ch}
+.herofig{margin-top:20px}
+#hero{display:block;width:100%}
+.cap{font-size:14px;color:var(--mute);margin:8px 0 0;max-width:70ch}
+.toc{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px;padding-bottom:6px}
+.toc a{flex:none;font-size:14px;text-decoration:none;color:var(--ink);border:1px solid var(--rule);border-radius:999px;padding:7px 13px;background:var(--panel)}
+.toc a:hover,.toc a:focus-visible{border-color:var(--acc);color:var(--acc)}
+</style>
+<header class="hero">
+  <div class="wrap">
+    <h1>PLL w audio</h1>
+    <p class="lead">Pętla synchronizacji fazy działa jak filtr dla zegara. Jitter źródła wolniejszy niż pasmo pętli przechodzi na wyjście, a szybszy zostaje odcięty. Z własnym szumem oscylatora jest odwrotnie. Z tej jednej zależności wynika prawie wszystko, co jest niżej.</p>
+  </div>
+  <div class="wide herofig">
+    <svg id="hero" role="img" aria-label="Schemat pętli PLL: referencja wchodzi do detektora fazy, potem filtr pętli i VCO, którego wyjście wraca przez dzielnik do detektora"></svg>
+    <p class="cap">Przykład z audio: z referencji 48 kHz pętla robi MCLK 24,576 MHz. Wyjście VCO wraca przez dzielnik ÷512 i jest porównywane z referencją.</p>
+  </div>
+  <nav class="wrap toc" aria-label="Spis treści">
+    <a href="#po-co">Po co PLL</a><a href="#budowa">Budowa pętli</a><a href="#jitter">Jitter i prążki</a><a href="#pasmo">Pasmo pętli</a><a href="#sprzet">PLL w sprzęcie</a><a href="#sciagawka">Ściągawka</a><a href="#dalej">Do zgłębienia</a>
+  </nav>
+</header>
+
+<style>
+.sec{padding:clamp(30px,4.5vw,56px) 0;border-top:1px solid var(--rule)}
+.sec h2{font-size:clamp(28px,4vw,38px);margin-bottom:16px}
+.sec h3{font-size:21px;margin:26px 0 8px}
+.sec p,.sec li{max-width:68ch}
+.sec ul,.sec ol{padding-left:1.3em}
+.sec li{margin:5px 0}
+.key{border-left:3px solid var(--acc);padding:10px 16px;background:var(--panel);margin:18px 0;border-radius:0}
+.key p{margin:0}
+.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+</style>
+
+<section id="po-co" class="sec">
+  <div class="wrap">
+    <h2>Po co PLL: dwa kwarce nigdy nie chodzą tak samo</h2>
+    <p>DAC zamienia próbki na napięcie w rytmie swojego zegara, np. MCLK <span class="num">24,576 MHz</span> = 512 × 48 kHz. Źródło (transport CD, komputer, streamer) wysyła dane w rytmie <em>swojego</em> zegara. Dwa kwarce zawsze się różnią: typowa tolerancja to <span class="num">±20–50 ppm</span>, a do tego dochodzi dryf z temperaturą.</p>
+    <p>Przy różnicy 50 ppm i 48 kHz zegary rozjeżdżają się o <span class="num">2,4 próbki</span> na sekundę, czyli ok. 144 próbki na minutę. Gdyby DAC chodził na własnym, niezależnym kwarcu, bufor prędzej czy później by się opróżnił albo przepełnił, a to słychać jako trzask lub przerwę.</p>
+    <div class="key"><p><strong>Co robi PLL:</strong> lokalny oscylator jest bez przerwy dostrajany tak, żeby miał tę samą średnią częstotliwość co zegar źródła i stałą relację fazy z nim, czyli zbocza w stałym położeniu względem siebie.</p></div>
+    <p><strong>Referencja</strong> to zegar wzorcowy, który przychodzi z zewnątrz i za którym pętla podąża. <strong>Sygnał sprzężenia zwrotnego</strong> to wyjście VCO po dzielniku (VCO÷N). Pętla pracuje nad tym, żeby VCO÷N miało zbocza w tych samych miejscach co referencja.</p>
+  </div>
+</section>
+
+<style>
+.sim{background:var(--panel);border:1px solid var(--rule);border-radius:14px;padding:clamp(14px,2.4vw,24px);margin:22px auto 4px}
+.sim h3{font-size:22px;margin:0 0 4px}
+.sim .sub{font-size:14px;color:var(--mute);margin:0 0 10px}
+.sim>svg{display:block;width:100%;overflow:visible}
+.sim svg text{font-family:Inter,system-ui,sans-serif}
+.pt{font-size:13.5px;color:var(--mute);margin:12px 0 3px}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:10px 0;font-size:14.5px}
+.ctl>label,.ctl>span.l{min-width:6.5em;color:var(--mute)}
+.ctl input[type=range]{flex:1 1 140px;accent-color:var(--acc);height:44px;margin:0}
+@media(max-width:600px){.ctl>label,.ctl>span.l{flex-basis:100%}}
+.ctl output{min-width:5.5em;text-align:right;font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+.ed{text-align:center;line-height:1.25;font-size:14px;color:var(--ink)}
+.ed small{display:block;font-size:13px;color:var(--mute)}
+.seg{display:flex;flex-wrap:wrap;gap:8px}
+.seg button{font:inherit;font-size:14px;min-height:40px;padding:6px 14px;border-radius:9px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.seg button:hover{border-color:var(--acc)}
+.seg button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.seg button .ck{display:none}
+.seg button.on{background:var(--acc);border-color:var(--acc);color:var(--onacc);font-weight:500}
+.seg button.on .ck{display:inline}
+.rd{font-size:14.5px;margin:10px 0 0;font-variant-numeric:tabular-nums;line-height:1.7}
+.rd b{font-weight:600}
+.lg{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--mute);margin:4px 0}
+.lg span{display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:18px;height:0;border-top:2.5px solid}
+.bx{display:inline-block;width:16px;height:9px;border-radius:2px}
+.note{font-size:13px;color:var(--mute);margin:10px 0 0}
+.try{margin:14px 0 0}
+.try h4{font:600 15px Inter,system-ui,sans-serif;margin:0 0 4px}
+.try ul{margin:0;padding-left:1.2em;font-size:15px}
+.try li{max-width:none}
+</style>
+
+<section id="budowa" class="sec">
+  <div class="wrap">
+    <h2>Budowa pętli: cztery bloki i sprzężenie zwrotne</h2>
+    <h3>Detektor fazy</h3>
+    <p>W PLL-ach zegarowych sygnały są prostokątne, a detektor reaguje tylko na <strong>zbocza narastające</strong>, więc wypełnienie nie ma znaczenia. Zwykle jest to detektor fazowo-częstotliwościowy (PFD) z pompą ładunku. Działa jak prosty automat: zbocze referencji włącza UP, zbocze VCO÷N włącza DOWN, a gdy włączone są oba, oba się kasują. Szerokość impulsu to dokładnie odstęp między zboczami. Nawet przy dużej różnicy częstotliwości PFD wskazuje właściwy kierunek korekty, stąd nazwa „fazowo-częstotliwościowy”.</p>
+    <p>Detektor porównuje <em>fazy</em>, a nie częstotliwości. Faza to całka z częstotliwości, więc każda różnica częstotliwości zamienia się w narastający błąd fazy. Przykład: VCO na 24,577 zamiast 24,576 MHz daje okres po dzielniku 20,8325 µs zamiast 20,8333 µs. Zbocze z dzielnika wyprzedza referencję o kolejne <span class="num">~0,85 ns</span> w każdym okresie, więc impulsy DOWN rosną, aż VCO zwolni. Widać to w symulatorze poniżej.</p>
+  </div>
+  <div class="wide">
+    <div class="sim" id="sim0">
+      <h3>Symulator 1: detektor fazy w otwartej pętli</h3>
+      <p class="sub">Stała referencja, regulowany sygnał VCO÷N i impulsy, które wychodzą z detektora. Pętla jest otwarta, czyli bez korekty, więc widać same impulsy.</p>
+      <svg id="s0" style="height:172px" role="img" aria-label="Przebiegi: referencja, VCO podzielone przez N, impulsy UP i DOWN"></svg>
+      <p class="rd" id="s0msg"></p>
+      <div class="ctl"><label for="s0df">Różnica częstotl.</label><input type="range" id="s0df" min="-30" max="30" step="1" value="5"><output id="s0dfo" for="s0df">+5%</output></div>
+      <div class="ctl"><label for="s0ph">Faza na starcie</label><input type="range" id="s0ph" min="-180" max="180" step="5" value="0"><output id="s0pho" for="s0ph">0°</output></div>
+      <p class="note">Przerywane pionowe linie to zbocza referencji. Różnice są przesadzone mniej więcej tysiąc razy, bo prawdziwe 50 ppm byłoby niewidoczne.</p>
+      <div class="try"><h4>Do wypróbowania</h4><ul>
+        <li>0% i przesuwanie fazy: impulsy mają stałą szerokość, bo stały błąd fazy daje stałą korektę.</li>
+        <li>+5%: VCO chodzi za szybko, więc impulsy DOWN rosną z każdym okresem. To narastający błąd fazy z przykładu powyżej, w powiększeniu.</li>
+        <li>+25%: faza „przeskakuje”, a mimo to przeważa DOWN. Detektor zawsze wskazuje właściwy kierunek, stąd nazwa „fazowo-częstotliwościowy”.</li>
+      </ul></div>
+    </div>
+  </div>
+  <div class="wrap">
+    <h3>Filtr pętli</h3>
+    <p>Zamienia poszarpane impulsy w gładkie napięcie sterujące i decyduje, jak szybko pętla reaguje. Zawiera integrator (kondensator). Gdy pętla jest już zablokowana i błąd spada do zera, integrator <strong>trzyma</strong> napięcie, czyli pamięta potrzebną korektę. Bez niego VCO wróciłoby do swojej swobodnej częstotliwości.</p>
+    <h3>Oscylator: VCO, VCXO, XO</h3>
+    <ul>
+      <li><strong>VCO</strong>: częstotliwość wyznacza obwód LC (z warikapem) albo, w układach scalonych, oscylator pierścieniowy. Da się go przestroić bardzo szeroko, nawet o dziesiątki procent.</li>
+      <li><strong>VCXO</strong>: częstotliwość wyznacza kryształ kwarcu („X” od <em>Xtal</em>). Warikap tylko lekko go „podciąga”, typowo o <span class="num">±50–200 ppm</span>.</li>
+      <li><strong>XO</strong>: sam kwarc, bez strojenia.</li>
+    </ul>
+    <p>Różnica bierze się z <strong>dobroci Q</strong>. Obwód LC ma Q rzędu dziesiątek do setek, kwarc rzędu dziesiątek tysięcy i więcej. Wysokie Q daje mały jitter i jednocześnie mały zakres strojenia: to ta sama cecha widziana z dwóch stron. Rodziny 44,1 i 48 kHz (22,5792 i 24,576 MHz) różnią się o ok. 8,8%, czego żaden VCXO nie obejmie. Dlatego urządzenia z kwarcem mają zwykle dwa kwarce.</p>
+    <h3>Dzielnik</h3>
+    <p>Dzieli wyjście VCO, żeby dało się je porównać z referencją. Pętla dąży do stanu f<sub>VCO</sub> / N = f<sub>ref</sub>, czyli <strong>mnoży</strong> częstotliwość. Z dodatkowym dzielnikiem ÷R na wejściu referencji: f<sub>VCO</sub> = f<sub>ref</sub> · N / R. Przykład: <span class="num">24,576 MHz × 147/160 = 22,5792 MHz</span>, czyli z zegara rodziny 48 kHz powstaje zegar rodziny 44,1 kHz.</p>
+  </div>
+</section>
+
+<section id="jitter" class="sec">
+  <div class="wrap">
+    <h2>Jitter: błąd to nachylenie razy przesunięcie</h2>
+    <p>Trzy różne częstotliwości, które łatwo pomylić: <strong>zegara</strong> (np. 24,576 MHz), <strong>dźwięku</strong> (np. ton 6 kHz) i <strong>jittera</strong> f<sub>j</sub>, czyli tego, jak szybko kołyszą się zbocza.</p>
+    <h3>Skąd bierze się błąd</h3>
+    <p>DAC nie łączy kropek linią, tylko trzyma każdą wartość aż do następnego zbocza zegara, więc na wyjściu powstają schodki. Jitter przesuwa ich krawędzie. Błąd ma postać wąskich pasków między schodkami rzeczywistymi a idealnymi. Wysokość paska to skok między próbkami, duży tam, gdzie sygnał jest stromy, a szerokość to przesunięcie zbocza. Pole paska to więc <strong>nachylenie × przesunięcie</strong>. Na szczytach sinusoidy błędu prawie nie ma, przy przejściach przez zero jest największy. Filtr rekonstrukcyjny usuwa tylko to, co leży powyżej fs/2. Część błędu w paśmie akustycznym zostaje.</p>
+    <h3>Skąd biorą się prążki</h3>
+    <p>Przy jitterze sinusoidalnym nachylenie tonu (cosinus o częstotliwości f) mnoży się przez wolną sinusoidę przesunięcia (f<sub>j</sub>). Iloczyn to dokładnie suma dwóch tonów: cos(a)·sin(b) = ½[sin(a+b) − sin(a−b)]. Powstają prążki na <strong>f − f<sub>j</sub></strong> i <strong>f + f<sub>j</sub></strong>, a sam błąd nie ma żadnej składowej na f. Działa to jak niechciany mieszacz, czyli dudnienie oglądane od drugiej strony.</p>
+    <div class="key"><p><strong>Poziom prążka względem tonu: π · f · Δt</strong>, gdzie Δt to amplituda jittera. Dla 1 ns i 10 kHz to ok. −90 dB, dla 6 kHz −94,5 dB. Dziesięć razy większy jitter daje prążki o 20 dB wyżej. <strong>Każda sinusoidalna składowa jittera daje własną parę prążków.</strong></p></div>
+    <ul>
+      <li><strong>Prostokąt:</strong> składa się z harmonicznych nieparzystych, więc daje grzebień prążków f ± f<sub>j</sub>, f ± 3f<sub>j</sub>, f ± 5f<sub>j</sub>… Wyższych rzędów nie ma, bo δ przyjmuje tylko dwie wartości.</li>
+      <li><strong>Losowy (biały):</strong> zawiera wszystkie f<sub>j</sub> naraz, więc pary prążków pokrywają całe pasmo i podnosi się podłoga szumu. Ten szum zależy od sygnału: przy ciszy go nie ma, rośnie z amplitudą i częstotliwością, skupia się przy przejściach przez zero. Prawdziwe zegary mają najwięcej jittera przy niskich f<sub>j</sub>, więc zamiast płaskiej podłogi zwykle widać „spódnicę” wokół tonu.</li>
+      <li><strong>Bardzo duży jitter</strong> (mikrosekundy): zaczyna się liczyć krzywizna sinusoidy i pojawiają się wyższe rzędy, f ± 2f<sub>j</sub>, f ± 3f<sub>j</sub>… (funkcje Bessela). Przy realnych wartościach, nanosekundach i pikosekundach, liczy się tylko pierwszy rząd.</li>
+      <li><strong>Odbicia są realne:</strong> błąd to ciąg wąskich impulsów co okres próbkowania, więc jego widmo powtarza się co fs. Składowa z 27 kHz ma kopię na 48 − 27 = 21 kHz, w paśmie.</li>
+    </ul>
+    <h3>Co jest słychać, a czego nie</h3>
+    <p>Stała odchyłka częstotliwości jest niesłyszalna. 50 ppm to ok. 0,09 centa (1 cent ≈ 578 ppm), a ucho wychwytuje różnice rzędu kilku centów. Za dryfem nadążamy, bo musi się zgadzać bufor, a nie dlatego, że to zmienia brzmienie. Jitter działa inaczej: losowy 1 ns RMS ogranicza SNR przy 10 kHz do ok. 84 dB, poniżej 16 bitów. Okresowy jest gorszy od losowego o tej samej wartości RMS, bo skupia energię w obcych tonach, niezwiązanych harmonicznie z muzyką. <strong>Liczy się to, czy zegar jest równy, a nie czy jest dokładny.</strong></p>
+    <p>Typowe źródła jittera okresowego: tętnienia zasilania (100 Hz z prostownika, setki kHz z przetwornic), przesłuch od innych zegarów, w S/PDIF jitter zależny od przesyłanych danych, w USB rytm pakietów (1 kHz lub 8 kHz). Wow i flutter magnetofonu to ten sam mechanizm przy bardzo niskich f<sub>j</sub>.</p>
+  </div>
+</section>
+
+
+<div class="wide">
+  <div class="sim" id="sim1">
+    <h3>Symulator 2: od zboczy zegara do widma</h3>
+    <p class="sub">fs = 48 kHz, ton 6 kHz, jitter okresowy 750 Hz. Panele 1–4 pokazują te same 64 próbki (1,33 ms), w prawdziwej skali, bez powiększenia.</p>
+    <div class="pt">1. Zegar: zbocza idealne (szare) i rzeczywiste (niebieskie)</div>
+    <svg class="pn" style="height:56px" role="img" aria-label="Zbocza zegara idealne i rzeczywiste"></svg>
+    <div class="pt">2. Wyjście DAC: schodki (przerywane = idealne), czerwone paski to błąd</div>
+    <svg class="pn" style="height:120px" role="img" aria-label="Schodkowe wyjście DAC z paskami błędu"></svg>
+    <div class="pt">3. Po idealnym filtrze rekonstrukcyjnym (przerywany = idealny sinus)</div>
+    <svg class="pn" style="height:120px" role="img" aria-label="Sygnał po filtrze rekonstrukcyjnym na tle idealnego"></svg>
+    <div class="pt" id="s1t4">4. Błąd po filtrze</div>
+    <svg class="pn" style="height:96px" role="img" aria-label="Kształt błędu po filtrze, skala dopasowana"></svg>
+    <div class="pt">5. Widmo wyjścia od 0 do 24 kHz</div>
+    <svg class="pn" style="height:224px" role="img" aria-label="Widmo sygnału wyjściowego"></svg>
+    <p class="rd" id="s1rd"></p>
+    <div class="ctl"><span class="l">Jitter</span><div class="seg" id="s1seg">
+      <button data-t="s" class="on" aria-pressed="true"><svg class="ck" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>sinus</button>
+      <button data-t="q" aria-pressed="false"><svg class="ck" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>prostokąt</button>
+      <button data-t="r" aria-pressed="false"><svg class="ck" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>losowy</button>
+    </div></div>
+    <div class="ctl"><label for="s1amp">Amplituda</label><input type="range" id="s1amp" min="0" max="71" step="1" value="70"><output id="s1ampv" for="s1amp">8 µs</output></div>
+    <p class="note">Amplituda to maksymalne przesunięcie zbocza, od 1 ps do 10 µs. Krok suwaka to szereg R10, czyli ok. 2 dB, a dekada daje 20 dB. Panel 4 ma skalę dopasowaną do kształtu, a wielkość błędu podaje liczba w jego tytule. Widmo to zawartość pasma po idealnym filtrze.</p>
+    <div class="try"><h4>Do wypróbowania</h4><ul>
+      <li>Zjedź do nanosekund: w panelu 3 wyjście wygląda jak idealny sinus, a cały problem siedzi w różnicy z panelu 4.</li>
+      <li>Sinus przy 1 ns: zostaje para prążków f ± f<sub>j</sub>, zgodna ze wzorem. Przy mikrosekundach pojawiają się wyższe rzędy.</li>
+      <li>Prostokąt: grzebień prążków. W panelu 4 ton 6 kHz co pół cyklu jittera zmienia znak.</li>
+      <li>Losowy: podłoga w całym paśmie, a w panelu 4 szum skupiony przy przejściach tonu przez zero.</li>
+    </ul></div>
+  </div>
+</div>
+
+<section id="pasmo" class="sec" style="margin-top:28px">
+  <div class="wrap">
+    <h2>Pasmo pętli: granica na osi częstotliwości jittera</h2>
+    <p>Pasmo pętli to granica w hercach, ale leży na osi <strong>częstotliwości jittera</strong>, a nie zegara ani dźwięku.</p>
+    <ul>
+      <li><strong>Jitter referencji</strong> wolniejszy niż pasmo przechodzi na wyjście, bo pętla za nim nadąża. Szybszy zostaje odcięty, tym mocniej, im dalej leży od granicy. Dla referencji PLL jest więc filtrem dolnoprzepustowym.</li>
+      <li><strong>Własny szum VCO</strong> zachowuje się odwrotnie. Wolne pływanie pętla koryguje, a szybkie przechodzi na wyjście bez zmian. Dla VCO PLL jest filtrem górnoprzepustowym.</li>
+    </ul>
+    <div class="key"><p><strong>Wąska pętla jest wolna, szeroka szybka.</strong> Czas reakcji τ ≈ 1 / (2π · pasmo): 10 Hz daje ok. 16 ms, a 10 kHz ok. 16 µs. Pasmo ustalają prąd pompy ładunku, elementy RC filtra, czułość VCO (Hz/V) i dzielnik N.</p></div>
+    <p><strong>Optimum</strong> wypada tam, gdzie oba szumy się równoważą. Czysty VCXO pozwala na wąską pętlę i mocne czyszczenie referencji. Szumiący VCO LC wymaga szerokiej pętli, żeby go pilnować, a szeroka pętla przepuszcza więcej jittera z wejścia. <strong>Dryf</strong> to po prostu bardzo wolny jitter. Pętla musi za nim nadążać, więc pasmo nie może być dowolnie wąskie.</p>
+    <p><strong>Twarde ograniczenie:</strong> detektor dostaje nową informację tylko przy każdym zboczu referencji. Pasmo ustawia się poniżej ok. 1/10 częstotliwości porównania, przy 48 kHz najwyżej kilka kHz. Zakłóceń szybszych niż pasmo, np. tętnień 200 kHz na zasilaniu VCO, żadna taka pętla nie poprawi. Jedyna obrona to czyste zasilanie samego oscylatora (osobny stabilizator LDO, filtrowanie). Tętnienia 200 kHz w referencji wolna pętla odetnie bez problemu.</p>
+    <p><strong>Jitter peaking:</strong> pętla drugiego rzędu tuż przed granicą pasma lekko <em>wzmacnia</em> jitter referencji. Widać to w symulatorze przy szerokim paśmie, gdy krzywa wychodzi ponad 0 dB.</p>
+  </div>
+</section>
+
+<div class="wide">
+  <div class="sim" id="sim2">
+    <h3>Symulator 3: pasmo pętli w częstotliwości i w czasie</h3>
+    <p class="sub">Jeden suwak steruje oboma wykresami i tym samym modelem pętli.</p>
+    <div class="pt">1. Co przepuszcza pętla (oś pozioma: częstotliwość jittera)</div>
+    <svg id="s2c" style="height:198px" role="img" aria-label="Charakterystyki przenoszenia jittera referencji i szumu VCO"></svg>
+    <div class="lg"><span><span class="sw" style="border-color:var(--acc)"></span>jitter z referencji</span><span><span class="sw" style="border-color:var(--err);border-top-style:dashed"></span>własny szum VCO</span><span><span class="sw" style="border-color:var(--vio)"></span>pasmo pętli</span></div>
+    <div class="pt">2. Co wychodzi w czasie (1 s, faza względem idealnego zegara)</div>
+    <svg id="s2t" style="height:188px" role="img" aria-label="Faza referencji i wyjścia PLL w czasie"></svg>
+    <div class="lg"><span><span class="bx" style="background:var(--ghost)"></span>referencja z jitterem</span><span><span class="bx" style="background:var(--acc)"></span>wyjście PLL</span><span><span class="sw" style="border-color:var(--ink);border-top-style:dashed"></span>dryf, czyli idealny zegar</span></div>
+    <p class="rd" id="s2rd"></p>
+    <div class="ctl"><span class="ed">wąska<small>(wolna)</small></span><input type="range" id="s2bw" min="0" max="26" step="1" value="10" aria-label="Pasmo pętli"><span class="ed">szeroka<small>(szybka)</small></span></div>
+    <div class="ctl"><span class="l">Oscylator</span><div class="seg">
+      <button id="s2x" class="on" aria-pressed="true"><svg class="ck" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>VCXO (kwarc)</button>
+      <button id="s2l" aria-pressed="false"><svg class="ck" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="2"/></svg>VCO LC</button>
+    </div></div>
+    <p class="note">Model: pętla 2. rzędu, porównanie fazy 48 000 razy na sekundę, jitter referencji biały 0,5 ns RMS, dryf 2 Hz. Liczby są umowne, liczą się proporcje.</p>
+    <div class="try"><h4>Do wypróbowania</h4><ul>
+      <li>VCXO, suwak w lewo: pasmo się zwęża, a wyjście z szerokiego szarego pasa robi się cienką linią. Na samym końcu przestaje nadążać za dryfem.</li>
+      <li>VCO LC: wykres 1 się nie zmienia, bo filtr jest ten sam, ale optimum przesuwa się w prawo. Przy wolnej pętli wyjście zaczyna pływać.</li>
+      <li>Szerokie pasmo: niebieska krzywa wychodzi lekko ponad 0 dB tuż przed granicą. To jitter peaking.</li>
+    </ul></div>
+  </div>
+</div>
+
+<style>
+.arch{counter-reset:a;list-style:none;padding:0}
+.arch li{position:relative;padding-left:2.2em;margin:12px 0}
+.arch li::before{counter-increment:a;content:counter(a);position:absolute;left:0;top:.1em;width:1.6em;height:1.6em;border-radius:50%;background:var(--acc);color:var(--onacc);font:600 13px/1.6em Inter,system-ui,sans-serif;text-align:center}
+</style>
+<section id="sprzet" class="sec" style="margin-top:28px">
+  <div class="wrap">
+    <h2>PLL w sprzęcie: odzyskać zegar to nie to samo, co go oczyścić</h2>
+    <p><strong>Odbiornik S/PDIF</strong> ma pętlę zbudowaną na szumiącym VCO wbudowanym w krzem, więc jej pasmo musi być szerokie. Służy do <em>odzyskania</em> zegara: ma szybko i pewnie złapać synchronizację z dowolnym, nawet niechlujnym źródłem. Jitter z transportu i kabla poniżej pasma przechodzi praktycznie 1:1. W praktyce ten jitter skupia się nisko (jitter zależny od danych, tętnienia zasilania transportu, pływanie jego zegara), więc przechodzi prawie w całości.</p>
+    <p>Przez dekady standardem było podanie zegara z odbiornika (np. CS8412, YM3623) prosto do przetwornika. Stąd spory z lat 90., czy transport i kabel cyfrowy zmieniają dźwięk. Mechanizm był realny, choć to, ile z tego słychać, to osobna dyskusja. S/PDIF ma „grzech pierworodny”: przesyła zegar zmieszany z danymi i działa tylko w jedną stronę, bez kanału zwrotnego.</p>
+    <h3>Odpowiedzi branży</h3>
+    <ol class="arch">
+      <li><strong>Druga pętla za odbiornikiem.</strong> Wąska PLL z czystym VCXO czyści zegar odzyskany przez odbiornik.</li>
+      <li><strong>Reclocker z FIFO.</strong> Dane trafiają do bufora, a DAC czyta je w rytmie lokalnego oscylatora. Poziom zapełnienia bufora to różnica faz między zegarem zapisu i odczytu, mierzona w próbkach, czyli detektor fazy o ogromnym zakresie. Oscylator steruje się na tej podstawie płynnie i bardzo wolnym filtrem, a nie skokowo od progu. Powstaje PLL o paśmie rzędu ułamków herca, która odcina praktycznie cały jitter źródła. Warunki: zakres strojenia oscylatora musi objąć odchyłkę źródła (S/PDIF w trybie normalnym dopuszcza nawet ±1000 ppm, a OCXO sterowany napięciem daje zwykle kilka ppm), potrzebne są dwa oscylatory dla 44,1 i 48 kHz, a bufor dodaje opóźnienie, kłopotliwe przy obrazie.</li>
+      <li><strong>ASRC</strong> (asynchroniczny konwerter częstotliwości próbkowania). DAC pracuje na stałym kwarcu, a przeliczane są dane. ASRC cyfrowo odtwarza ciągły sygnał i odczytuje go w chwilach wyznaczonych przez zegar DAC-a, np. z 1 000 050 próbek wejściowych robi 1 000 000 wyjściowych. Stosunek częstotliwości mierzy wewnętrzna <strong>cyfrowa PLL</strong>: znaczniki czasu jako detektor fazy, mocne uśrednianie jako filtr, liczba zamiast VCO. Jitter źródła wolniejszy niż jej pasmo zamienia się w błędy amplitudy w danych. Dane nie są już bit-perfect. Ponieważ „VCO” jest liczbą bez własnego szumu, pętlę można zrobić bardzo wąską. Tak działa DPLL w przetwornikach ESS Sabre: ustawienie pasma DPLL w rejestrach to dokładnie suwak z symulatora 3. Za wąskie grozi utratą synchronizacji przy niechlujnym źródle, za szerokie przepuszcza więcej jittera.</li>
+      <li><strong>Odwrócenie kierunku.</strong> Zegara się nie odzyskuje: najlepszy zegar stoi przy DAC-u, a źródło musi się do niego dostosować. Wymaga to kanału zwrotnego: osobnego kabla word clock (standard w studiach, w hi-fi np. dCS i Esoteric), asynchronicznego USB, w którym DAC mówi komputerowi, ile danych ma przysłać, albo Pioneer PQLS przez HDMI.</li>
+    </ol>
+  </div>
+</section>
+
+<style>
+.tbl{overflow-x:auto;margin-top:8px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600;font-size:13.5px;color:var(--mute)}
+td:first-child{font-weight:500}
+@media(max-width:600px){table{font-size:14px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:grid;grid-template-columns:7.2em 1fr;gap:10px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute);font-weight:400;font-size:13px}}
+</style>
+<section id="sciagawka" class="sec">
+  <div class="wrap">
+    <h2>Ściągawka</h2>
+    <div class="tbl"><table class="stack">
+      <thead><tr><th>Co</th><th>Wzór lub wartość</th><th>Przykład</th></tr></thead>
+      <tbody>
+        <tr><td data-l="Co">MCLK</td><td data-l="Wzór">512 × fs</td><td data-l="Przykład">48 kHz → 24,576 MHz; 44,1 kHz → 22,5792 MHz</td></tr>
+        <tr><td data-l="Co">Rozjazd dwóch zegarów</td><td data-l="Wzór">odchyłka × fs</td><td data-l="Przykład">50 ppm × 48 kHz = 2,4 próbki/s</td></tr>
+        <tr><td data-l="Co">Wysokość dźwięku</td><td data-l="Wzór">1 cent ≈ 578 ppm</td><td data-l="Przykład">50 ppm ≈ 0,09 centa, niesłyszalne</td></tr>
+        <tr><td data-l="Co">Mnożenie w PLL</td><td data-l="Wzór">f<sub>VCO</sub> = f<sub>ref</sub> · N / R</td><td data-l="Przykład">24,576 MHz × 147/160 = 22,5792 MHz</td></tr>
+        <tr><td data-l="Co">Prążek od jittera okresowego</td><td data-l="Wzór">π · f · Δt względem tonu</td><td data-l="Przykład">6 kHz, 1 ns → −94,5 dB</td></tr>
+        <tr><td data-l="Co">Jitter ×10</td><td data-l="Wzór">prążki +20 dB</td><td data-l="Przykład">1 ns → 10 ns: −94,5 → −74,5 dB</td></tr>
+        <tr><td data-l="Co">Limit SNR od jittera losowego</td><td data-l="Wzór">−20·log<sub>10</sub>(2π · f · σ)</td><td data-l="Przykład">10 kHz, 1 ns RMS → 84 dB</td></tr>
+        <tr><td data-l="Co">Czas reakcji pętli</td><td data-l="Wzór">τ ≈ 1 / (2π · pasmo)</td><td data-l="Przykład">10 Hz → 16 ms; 10 kHz → 16 µs</td></tr>
+        <tr><td data-l="Co">Najszersze sensowne pasmo</td><td data-l="Wzór">≈ f porównania / 10</td><td data-l="Przykład">48 kHz → kilka kHz</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<section id="dalej" class="sec">
+  <div class="wrap">
+    <h2>Do zgłębienia</h2>
+    <ul>
+      <li><strong>Tryby USB audio:</strong> synchroniczny, adaptive (odzyskiwanie zegara z rytmu pakietów, czyli kłopoty podobne do S/PDIF) i asynchroniczny (DAC jako źródło zegara).</li>
+      <li><strong>Jitter peaking:</strong> skąd się bierze w pętli drugiego rzędu i jak tłumienie (ζ) zmienia jego wysokość.</li>
+      <li><strong>„Oko”</strong> (diagram oka): jak czytelne są bity na kablu i skąd bierze się jitter zależny od danych.</li>
+    </ul>
+  </div>
+</section>
+
+<script>
+{
+const s=document.getElementById('hero');
+const box=(x,y,w,h,a,b)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" style="fill:var(--panel);stroke:var(--acc)" stroke-width="1.5"/><text x="${x+w/2}" y="${y+h/2-10}" text-anchor="middle" dominant-baseline="central" style="fill:var(--ink);font:600 15px Inter,system-ui,sans-serif">${a}</text><text x="${x+w/2}" y="${y+h/2+11}" text-anchor="middle" dominant-baseline="central" style="fill:var(--mute);font:400 13px Inter,system-ui,sans-serif">${b}</text>`;
+const arr=d=>`<path d="${d}" fill="none" style="stroke:var(--ink)" stroke-width="1.4" marker-end="url(#ah)"/>`;
+const lbl=(x,y,t,a)=>`<text x="${x}" y="${y}" text-anchor="${a||'middle'}" dominant-baseline="central" style="fill:var(--ink);font:500 14px Inter,system-ui,sans-serif">${t}</text>`;
+const defs='<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L9 5L1 9z" style="fill:var(--ink)"/></marker></defs>';
+function draw(){
+  const W=s.clientWidth;if(!W)return;
+  let H,o='';
+  if(W>=560){
+    const gap=Math.min(56,Math.max(30,W*.05)),bw=Math.min(210,(W-2*gap-8)/3),bh=62,x0=(W-3*bw-2*gap)/2,y=52,dy=168;
+    const xs=[x0,x0+bw+gap,x0+2*(bw+gap)],cx=xs.map(x=>x+bw/2);H=dy+bh+8;
+    o+=lbl(xs[0],16,'Referencja, np. 48 kHz','start')+arr(`M${cx[0]} 28L${cx[0]} ${y-2}`);
+    o+=lbl(xs[2]+bw,16,'Wyjście: MCLK 24,576 MHz','end')+arr(`M${cx[2]} ${y}L${cx[2]} 30`);
+    o+=box(xs[0],y,bw,bh,'Detektor fazy','porównuje zbocza')+box(xs[1],y,bw,bh,'Filtr pętli','uśrednia błąd')+box(xs[2],y,bw,bh,'VCO / VCXO','strojony oscylator');
+    o+=arr(`M${xs[0]+bw} ${y+bh/2}L${xs[1]-2} ${y+bh/2}`)+arr(`M${xs[1]+bw} ${y+bh/2}L${xs[2]-2} ${y+bh/2}`);
+    o+=box(xs[1],dy,bw,bh,'Dzielnik ÷N','np. ÷512 → 48 kHz');
+    o+=arr(`M${cx[2]} ${y+bh}L${cx[2]} ${dy+bh/2}L${xs[1]+bw+2} ${dy+bh/2}`)+arr(`M${xs[1]} ${dy+bh/2}L${cx[0]} ${dy+bh/2}L${cx[0]} ${y+bh+2}`);
+  }else{
+    const bw=Math.min(230,W*.56),bh=60,cx=Math.max(bw/2+4,W*.4),x=cx-bw/2,ys=[44,138,232],dx=x+bw+14,dw=Math.max(70,W-6-dx),dc=dx+dw/2;H=352;
+    o+=lbl(cx,14,'Referencja, np. 48 kHz')+arr(`M${cx} 24L${cx} ${ys[0]-2}`);
+    o+=box(x,ys[0],bw,bh,'Detektor fazy','porównuje zbocza')+box(x,ys[1],bw,bh,'Filtr pętli','uśrednia błąd')+box(x,ys[2],bw,bh,'VCO / VCXO','strojony oscylator');
+    o+=arr(`M${cx} ${ys[0]+bh}L${cx} ${ys[1]-2}`)+arr(`M${cx} ${ys[1]+bh}L${cx} ${ys[2]-2}`);
+    o+=arr(`M${cx} ${ys[2]+bh}L${cx} ${ys[2]+bh+22}`)+lbl(cx,ys[2]+bh+38,'MCLK 24,576 MHz');
+    o+=box(dx,ys[1],dw,bh,'÷N','dzielnik');
+    o+=arr(`M${x+bw} ${ys[2]+bh/2}L${dc} ${ys[2]+bh/2}L${dc} ${ys[1]+bh+2}`)+arr(`M${dc} ${ys[1]}L${dc} ${ys[0]+bh/2}L${x+bw+2} ${ys[0]+bh/2}`);
+  }
+  s.setAttribute('height',H);s.setAttribute('viewBox',`0 0 ${W} ${H}`);s.innerHTML=defs+o;
+}
+const heroRO=new ResizeObserver(draw);heroRO.observe(s);draw();
+}
+</script>
+
+<script>
+{
+const s=document.getElementById('s0'),df=document.getElementById('s0df'),ph=document.getElementById('s0ph'),dfo=document.getElementById('s0dfo'),pho=document.getElementById('s0pho'),msg=document.getElementById('s0msg');
+const P=6,Hh=26,rows={ref:8,fb:52,up:96,dn:140};
+function draw(){
+  const W=s.clientWidth;if(!W)return;
+  const X0=62,X1=W-6,sx=t=>X0+t/P*(X1-X0);
+  const d=+df.value,p=+ph.value;
+  dfo.textContent=(d>0?'+':'')+d+'%';pho.textContent=(p>0?'+':'')+p+'°';
+  const Tf=1/(1+d/100),off=p/360*Tf,re=[],fe=[];
+  for(let k=-2;k<=P+1;k++)re.push(k);
+  for(let k=-3;off+k*Tf<=P+1;k++)fe.push(off+k*Tf);
+  const ev=re.map(t=>({t,s:1})).concat(fe.map(t=>({t,s:-1}))).sort((a,b)=>a.t-b.t||b.s-a.s);
+  let st=0,last=ev[0].t;const up=[],dn=[];
+  for(const e of ev){if(st!==0){const a=Math.max(last,0),b=Math.min(e.t,P);if(b>a)(st>0?up:dn).push([a,b])}st=e.s>0?Math.min(st+1,1):Math.max(st-1,-1);last=e.t}
+  let g='';
+  re.filter(t=>t>=0&&t<=P).forEach(t=>{const x=sx(t).toFixed(1);g+=`<line x1="${x}" x2="${x}" y1="2" y2="170" style="stroke:var(--rule)" stroke-dasharray="2 3"/>`});
+  [['Ref',rows.ref],['VCO÷N',rows.fb],['UP',rows.up],['DOWN',rows.dn]].forEach(([n,y])=>{g+=`<text x="0" y="${y+Hh/2}" dominant-baseline="central" style="fill:var(--mute);font-size:13px">${n}</text>`});
+  [rows.up,rows.dn].forEach(y=>{g+=`<line x1="${X0}" x2="${X1}" y1="${y+Hh}" y2="${y+Hh}" style="stroke:var(--rule)"/>`});
+  up.forEach(([a,b])=>{g+=`<rect x="${sx(a).toFixed(1)}" y="${rows.up}" width="${Math.max(sx(b)-sx(a),.6).toFixed(1)}" height="${Hh}" style="fill:var(--err)"/>`});
+  dn.forEach(([a,b])=>{g+=`<rect x="${sx(a).toFixed(1)}" y="${rows.dn}" width="${Math.max(sx(b)-sx(a),.6).toFixed(1)}" height="${Hh}" style="fill:var(--vio)"/>`});
+  const wave=(edges,T,y,col)=>{const lvl=t=>edges.some(e=>e<=t&&t<e+T/2);let tr=[];edges.forEach(e=>tr.push(e,e+T/2));tr=tr.filter(t=>t>0&&t<P).sort((a,b)=>a-b);let hi=lvl(0),dd=`M${sx(0)} ${hi?y:y+Hh}`;tr.forEach(t=>{const x=sx(t).toFixed(1);dd+=`L${x} ${hi?y:y+Hh}`;hi=!hi;dd+=`L${x} ${hi?y:y+Hh}`});dd+=`L${sx(P)} ${hi?y:y+Hh}`;return `<path d="${dd}" fill="none" style="stroke:${col}" stroke-width="1.8"/>`};
+  g+=wave(re,1,rows.ref,'var(--ink)')+wave(fe,Tf,rows.fb,'var(--acc)');
+  s.innerHTML=g;
+  const sum=a=>a.reduce((q,[x,y])=>q+y-x,0),net=sum(up)-sum(dn);
+  msg.textContent=Math.abs(net)<.01?'UP i DOWN się równoważą: filtr nie zmienia napięcia.':net<0?'Przewaga DOWN: zbocza VCO÷N przychodzą za wcześnie, więc filtr obniża napięcie i VCO zwalnia.':'Przewaga UP: zbocza VCO÷N przychodzą za późno, więc filtr podnosi napięcie i VCO przyspiesza.';
+}
+df.addEventListener('input',draw);ph.addEventListener('input',draw);
+const sim0RO=new ResizeObserver(draw);sim0RO.observe(s);draw();
+}
+</script>
+
+<script>
+{
+const root=document.getElementById('sim1');
+const P=[...root.querySelectorAll('svg.pn')];
+const amp=document.getElementById('s1amp'),ampv=document.getElementById('s1ampv'),rd=document.getElementById('s1rd'),t4=document.getElementById('s1t4');
+const N=2048,F=1/8,FJ=1/64,T=1e9/48000,L=8,M=N*L,WN=64,R10=[1,1.25,1.6,2,2.5,3.15,4,5,6.3,8];
+let sd=5;const rnd=()=>(sd=sd*16807%2147483647)/2147483647;
+const U=Array.from({length:N},()=>2*rnd()-1);
+let typ='s',ck='',C=null;
+const pat=n=>typ==='s'?Math.sin(2*Math.PI*FJ*n):typ==='q'?Math.sign(Math.sin(2*Math.PI*FJ*(n+0.5))):U[n];
+const fdb=d=>(d<0?'−':'')+Math.abs(d).toFixed(1).replace('.',',')+' dB';
+const num=x=>Number(x.toPrecision(3)).toString().replace('.',',');
+const psOf=i=>i===0?0:R10[(i-1)%10]*10**Math.floor((i-1)/10);
+const fmt=ps=>ps===0?'0':ps<1e3?num(ps)+' ps':ps<1e6?num(ps/1e3)+' ns':num(ps/1e6)+' µs';
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let b=n>>1;for(;j&b;b>>=1)j^=b;j^=b;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+  for(let len=2;len<=n;len<<=1){const ang=-2*Math.PI/len,wr=Math.cos(ang),wi=Math.sin(ang),h=len>>1;for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let k=0;k<h;k++){const a=i+k,b=a+h,xr=re[b]*cr-im[b]*ci,xi=re[b]*ci+im[b]*cr;re[b]=re[a]-xr;im[b]=im[a]-xi;re[a]+=xr;im[a]+=xi;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
+function interp(e){const re=Float64Array.from(e),im=new Float64Array(N);fft(re,im);
+  const zr=new Float64Array(M),zi=new Float64Array(M);
+  for(let k=0;k<N/2;k++){zr[k]=re[k];zi[k]=-im[k]}
+  for(let k=1;k<N/2;k++){zr[M-k]=re[N-k];zi[M-k]=-im[N-k]}
+  zr[N/2]=re[N/2]/2;zi[N/2]=-im[N/2]/2;zr[M-N/2]=re[N/2]/2;zi[M-N/2]=-im[N/2]/2;
+  fft(zr,zi);const out=new Float64Array(WN*L+1);for(let m=0;m<=WN*L;m++)out[m]=zr[m]*L/M;return out}
+function compute(){
+  const key=typ+amp.value;if(key===ck)return C;
+  const ps=psOf(+amp.value),Jns=ps/1e3,J=Jns/T;
+  const y=new Float64Array(N),e=new Float64Array(N);
+  for(let n=0;n<N;n++){y[n]=Math.sin(2*Math.PI*F*(n+J*pat(n)));e[n]=y[n]-Math.sin(2*Math.PI*F*n)}
+  const eu=interp(e);let mx=0;for(const v of eu)mx=Math.max(mx,Math.abs(v));
+  const re=Float64Array.from(y),im=new Float64Array(N);fft(re,im);
+  const db=[];for(let q=0;q<N/2;q++)db.push(20*Math.log10(Math.max(Math.hypot(re[q],im[q])/(N/2),1e-15)));
+  let mm=-999;for(let q=0;q<N/2;q++)if(q<254||q>258)mm=Math.max(mm,db[q]);
+  const sh=[];for(let n=0;n<=WN;n++)sh.push(J*pat(n));
+  ck=key;C={ps,Jns,sh,eu,mx,db,mm};return C;
+}
+const sv=n=>Math.sin(2*Math.PI*F*n);
+function draw(){
+  const W=P[0].clientWidth;if(!W)return;
+  const c=compute(),xs=t=>8+t*(W-16)/WN;
+  ampv.textContent=fmt(c.ps);
+  let h='';
+  for(let n=0;n<WN;n++){const a=xs(n),b=xs(n+c.sh[n]).toFixed(2);h+=`<line x1="${a}" x2="${a}" y1="6" y2="50" style="stroke:var(--ghost)" stroke-width="1"/><line x1="${b}" x2="${b}" y1="6" y2="50" style="stroke:var(--acc)" stroke-width="1.4"/>`}
+  P[0].innerHTML=h;
+  const Y=q=>(60-50*q).toFixed(2);
+  let pi=`M${xs(0)} ${Y(sv(0))}`,pj=pi,rs='';
+  for(let n=1;n<WN;n++){const a=xs(n),b=xs(n+c.sh[n]),y0=60-50*sv(n-1),y1=60-50*sv(n);
+    pi+=`L${a.toFixed(2)} ${y0.toFixed(2)}L${a.toFixed(2)} ${y1.toFixed(2)}`;pj+=`L${b.toFixed(2)} ${y0.toFixed(2)}L${b.toFixed(2)} ${y1.toFixed(2)}`;
+    const w=Math.abs(b-a);if(w>.3)rs+=`<rect x="${Math.min(a,b).toFixed(2)}" y="${Math.min(y0,y1).toFixed(2)}" width="${w.toFixed(2)}" height="${Math.abs(y1-y0).toFixed(2)}" style="fill:var(--err);fill-opacity:.5"/>`}
+  pi+=`L${xs(WN)} ${Y(sv(WN-1))}`;pj+=`L${xs(WN)} ${Y(sv(WN-1))}`;
+  P[1].innerHTML=rs+`<path d="${pi}" fill="none" style="stroke:var(--mute)" stroke-width="1" stroke-dasharray="3 3"/><path d="${pj}" fill="none" style="stroke:var(--acc)" stroke-width="1.6"/>`;
+  let pr='',pd='';
+  for(let m=0;m<=WN*L;m++){const t=m/L,s0=Math.sin(2*Math.PI*F*t),x=xs(t).toFixed(1);pd+=(m?'L':'M')+x+' '+Y(s0);pr+=(m?'L':'M')+x+' '+Y(s0+c.eu[m])}
+  P[2].innerHTML=`<path d="${pr}" fill="none" style="stroke:var(--acc)" stroke-width="1.8"/><path d="${pd}" fill="none" style="stroke:var(--ink)" stroke-width="1" stroke-dasharray="4 3"/>`;
+  t4.textContent=c.mx>1e-14?`4. Błąd po filtrze, kształt (szczyt ${fdb(20*Math.log10(c.mx))} względem tonu)`:'4. Błąd po filtrze: brak';
+  let pe='';if(c.mx>1e-14){const k=40/c.mx;for(let m=0;m<=WN*L;m++)pe+=(m?'L':'M')+xs(m/L).toFixed(1)+' '+(48-k*c.eu[m]).toFixed(2)}
+  P[3].innerHTML=`<line x1="8" x2="${W-8}" y1="48" y2="48" style="stroke:var(--rule)"/>`+(pe?`<path d="${pe}" fill="none" style="stroke:var(--err)" stroke-width="1.3"/>`:'');
+  const X0=46,PW=W-56,B=N/2,yd=d=>(12+Math.min(-Math.max(d,-200),200)*.9).toFixed(1);let g='';
+  [[0,'0 dB'],[-40,'−40'],[-80,'−80'],[-120,'−120'],[-160,'−160'],[-200,'−200']].forEach(([v,l])=>{g+=`<line x1="${X0}" x2="${X0+PW}" y1="${yd(v)}" y2="${yd(v)}" style="stroke:var(--rule)"/><text x="2" y="${yd(v)}" dominant-baseline="central" style="fill:var(--mute);font-size:12px">${l}</text>`});
+  let p='';for(let px=0;px<PW;px++){const k0=Math.floor(px*B/PW),k1=Math.max(k0+1,Math.floor((px+1)*B/PW));let m=-400;for(let q=k0;q<k1;q++)m=Math.max(m,c.db[q]);p+=(px?'L':'M')+(X0+px)+' '+yd(m)}
+  const fx=X0+256/B*PW;
+  g+=`<path d="${p}" fill="none" style="stroke:var(--acc)" stroke-width="1.2"/><text x="${X0}" y="214" style="fill:var(--mute);font-size:12px">0</text><text x="${fx}" y="214" text-anchor="middle" style="fill:var(--ink);font-size:13px">6 kHz</text><text x="${X0+PW}" y="214" text-anchor="end" style="fill:var(--mute);font-size:12px">24 kHz</text>`;
+  P[4].innerHTML=g;
+  rd.textContent=(c.ps===0||c.mm<-240)?'Poza tonem: nic, widmo czyste.':'Najwyższy składnik poza tonem: '+fdb(c.mm)+(typ==='s'?' (ze wzoru π·f·Δt: '+fdb(20*Math.log10(Math.PI*6000*c.Jns*1e-9))+')':'');
+}
+root.querySelectorAll('#s1seg button').forEach(b=>b.addEventListener('click',()=>{typ=b.dataset.t;root.querySelectorAll('#s1seg button').forEach(x=>{const on=x===b;x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on))});draw()}));
+amp.addEventListener('input',draw);
+const sim1RO=new ResizeObserver(draw);sim1RO.observe(P[0]);draw();
+}
+</script>
+
+<script>
+{
+const cs=document.getElementById('s2c'),ts=document.getElementById('s2t'),bw=document.getElementById('s2bw'),rd=document.getElementById('s2rd'),bx=document.getElementById('s2x'),bl=document.getElementById('s2l');
+const FR=48000,NT=96000,W0=48000,LG=Math.log10(24000);
+let sd=7;const rnd=()=>(sd=sd*16807%2147483647)/2147483647;
+const gs=()=>{const u=rnd(),v=rnd();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v)};
+const ID=new Float64Array(NT),RF=new Float64Array(NT),G2=new Float64Array(NT);
+for(let n=0;n<NT;n++){ID[n]=3*Math.sin(2*Math.PI*2*n/FR+.5);RF[n]=ID[n]+.5*gs()}
+for(let n=0;n<NT;n++)G2[n]=gs();
+let lc=false,ck='',C=null;
+const num=x=>Number(x.toPrecision(2)).toString().replace('.',',');
+const fmtF=f=>f>=1e3?num(f/1e3)+' kHz':num(f)+' Hz';
+const fmtT=s=>s>=1e-3?num(s*1e3)+' ms':num(s*1e6)+' µs';
+const fns=x=>x.toFixed(2).replace('.',',')+' ns';
+const cm=(a,b)=>[a[0]*b[0]-a[1]*b[1],a[0]*b[1]+a[1]*b[0]];
+const cd=(a,b)=>{const d=b[0]*b[0]+b[1]*b[1];return[(a[0]*b[0]+a[1]*b[1])/d,(a[1]*b[0]-a[0]*b[1])/d]};
+function H(f,kp){const ki=kp*kp/4,w=2*Math.PI*f/FR,zi=[Math.cos(w),-Math.sin(w)],D=[1-zi[0],-zi[1]],X=[kp*D[0]+ki,kp*D[1]],D2=cm(D,D),zX=cm(zi,X),den=[D2[0]+zX[0],D2[1]+zX[1]],hr=cd(X,den),hv=cd(D2,den);return[10*Math.log10(hr[0]*hr[0]+hr[1]*hr[1]),10*Math.log10(hv[0]*hv[0]+hv[1]*hv[1])]}
+function compute(){
+  const key=(lc?'l':'x')+bw.value;if(key===ck)return C;
+  const kp=10**(-3+.1*bw.value),ki=kp*kp/4,sv=lc?.08:.003,out=new Float64Array(NT);
+  out[0]=ID[0];let fr=ID[1]-ID[0];
+  for(let n=1;n<NT;n++){const e=RF[n]-out[n-1];fr+=ki*e;out[n]=out[n-1]+fr+kp*e+sv*G2[n]}
+  let so=0,sr=0;for(let n=W0;n<NT;n++){const d=out[n]-ID[n],q=RF[n]-ID[n];so+=d*d;sr+=q*q}
+  let fb=24000;for(let i=0;i<=800;i++){const f=10**(i/800*LG);if(H(f,kp)[0]<-3){fb=f;break}}
+  ck=key;C={kp,out,ro:Math.sqrt(so/(NT-W0)),rr:Math.sqrt(sr/(NT-W0)),fb};return C;
+}
+function draw(){
+  const W=cs.clientWidth;if(!W)return;const c=compute();
+  const X0=48,X1=W-12,xf=f=>X0+Math.log10(f)/LG*(X1-X0),yc=d=>(24+(6-Math.max(Math.min(d,6),-60))/66*146).toFixed(1);
+  let g='';
+  [[0,'0 dB'],[-20,'−20'],[-40,'−40'],[-60,'−60']].forEach(([v,l])=>{g+=`<line x1="${X0}" x2="${X1}" y1="${yc(v)}" y2="${yc(v)}" style="stroke:var(--rule)"/><text x="2" y="${yc(v)}" dominant-baseline="central" style="fill:var(--mute);font-size:12px">${l}</text>`});
+  ['1 Hz','10','100','1 k','10 k'].forEach((l,k)=>{const x=xf(10**k).toFixed(1);g+=`<line x1="${x}" x2="${x}" y1="24" y2="170" style="stroke:var(--rule)"/><text x="${x}" y="188" text-anchor="${k?'middle':'start'}" style="fill:var(--mute);font-size:12px">${l}</text>`});
+  [[2,'dryf 2 Hz'],[750,'750 Hz']].forEach(([f,l])=>{const x=xf(f).toFixed(1);g+=`<line x1="${x}" x2="${x}" y1="24" y2="170" style="stroke:var(--mute)" stroke-dasharray="2 3"/><text x="${x}" y="11" text-anchor="middle" style="fill:var(--ink);font-size:12px">${l}</text>`});
+  let pr='',pv='';for(let x=X0;x<=X1;x++){const f=10**((x-X0)/(X1-X0)*LG),[a,b]=H(f,c.kp);pr+=(x>X0?'L':'M')+x+' '+yc(a);pv+=(x>X0?'L':'M')+x+' '+yc(b)}
+  const fbx=xf(c.fb).toFixed(1);
+  g+=`<line x1="${fbx}" x2="${fbx}" y1="24" y2="170" style="stroke:var(--vio)" stroke-width="1.6"/><path d="${pv}" fill="none" style="stroke:var(--err)" stroke-width="1.6" stroke-dasharray="5 3"/><path d="${pr}" fill="none" style="stroke:var(--acc)" stroke-width="2.2"/>`;
+  cs.innerHTML=g;
+  const Wt=ts.clientWidth,T0=48,T1=Wt-12,yt=v=>(88-Math.max(-5,Math.min(5,v))/5*68).toFixed(1);let h='';
+  [[5,'+5 ns'],[0,'0'],[-5,'−5 ns']].forEach(([v,l])=>{h+=`<line x1="${T0}" x2="${T1}" y1="${yt(v)}" y2="${yt(v)}" style="stroke:var(--rule)"/><text x="2" y="${yt(v)}" dominant-baseline="central" style="fill:var(--mute);font-size:12px">${l}</text>`});
+  [[T0,'0','start'],[(T0+T1)/2,'0,5 s','middle'],[T1,'1 s','end']].forEach(([x,l,a])=>{h+=`<text x="${x}" y="178" text-anchor="${a}" style="fill:var(--mute);font-size:12px">${l}</text>`});
+  const PW=Math.max(1,Math.round(T1-T0)),per=(NT-W0)/PW,up=[],lo=[],oup=[],olo=[];let il='';
+  for(let px=0;px<PW;px++){const s0=W0+Math.floor(px*per),s1=Math.max(s0+1,W0+Math.floor((px+1)*per));let a=1e9,b=-1e9,o=1e9,q=-1e9;
+    for(let n=s0;n<s1;n++){const r=RF[n],z=c.out[n];if(r<a)a=r;if(r>b)b=r;if(z<o)o=z;if(z>q)q=z}
+    const x=T0+px;up.push(x+' '+yt(b));lo.push(x+' '+yt(a));oup.push(x+' '+yt(q));olo.push(x+' '+yt(o));il+=(px?'L':'M')+x+' '+yt(ID[(s0+s1)>>1])}
+  const band=(u,l)=>'M'+u.join('L')+'L'+l.reverse().join('L')+'Z';
+  h+=`<path d="${band(up,lo)}" style="fill:var(--ghost);fill-opacity:.5"/><path d="${band(oup,olo)}" style="fill:var(--acc);fill-opacity:.75;stroke:var(--acc)" stroke-width=".8"/><path d="${il}" fill="none" style="stroke:var(--ink)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  ts.innerHTML=h;
+  rd.innerHTML='Oscylator: <b>'+(lc?'VCO LC':'VCXO (kwarc)')+'</b><br>Pasmo pętli: <b>'+fmtF(c.fb)+'</b> · czas reakcji ok. <b>'+fmtT(1/(2*Math.PI*c.fb))+'</b><br>Jitter referencji: <b>'+fns(c.rr)+' RMS</b> → na wyjściu: <b>'+fns(c.ro)+' RMS</b>';
+}
+function pick(v){lc=v;bx.classList.toggle('on',!lc);bl.classList.toggle('on',lc);bx.setAttribute('aria-pressed',String(!lc));bl.setAttribute('aria-pressed',String(lc));draw()}
+bw.addEventListener('input',draw);
+bx.addEventListener('click',()=>pick(false));
+bl.addEventListener('click',()=>pick(true));
+const sim2RO=new ResizeObserver(draw);sim2RO.observe(cs);draw();
+}
+</script>
+</body>
+</html>
